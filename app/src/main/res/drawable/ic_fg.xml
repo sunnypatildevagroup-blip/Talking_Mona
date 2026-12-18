@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- back hair -->
+    <path android:fillColor="#2A1612" android:pathData="M24,50 a30,32 0 1,0 60,0 a30,32 0 1,0 -60,0 z" />
+    <!-- blouse + saree -->
+    <path android:fillColor="#7B3FA0" android:pathData="M22,98 Q26,72 54,70 Q82,72 86,98 z" />
+    <path android:fillColor="#159A9C" android:pathData="M38,72 L70,72 L86,98 L56,98 z" />
+    <path android:strokeColor="#F2C14E" android:strokeWidth="1.5" android:pathData="M42,73 L62,98" />
+    <!-- neck -->
+    <path android:fillColor="#C98B63" android:pathData="M48,60 h12 v13 h-12 z" />
+    <!-- face -->
+    <path android:fillColor="#E0A276" android:pathData="M34,48 a20,22 0 1,0 40,0 a20,22 0 1,0 -40,0 z" />
+    <!-- earrings -->
+    <path android:fillColor="#F2C14E" android:pathData="M30.5,52 a2.6,2.6 0 1,0 5.2,0 a2.6,2.6 0 1,0 -5.2,0 z" />
+    <path android:fillColor="#F2C14E" android:pathData="M30.2,58.5 a3,3.4 0 1,0 6,0 a3,3.4 0 1,0 -6,0 z" />
+    <path android:fillColor="#F2C14E" android:pathData="M72.3,52 a2.6,2.6 0 1,0 5.2,0 a2.6,2.6 0 1,0 -5.2,0 z" />
+    <path android:fillColor="#F2C14E" android:pathData="M71.8,58.5 a3,3.4 0 1,0 6,0 a3,3.4 0 1,0 -6,0 z" />
+    <!-- hair top -->
+    <path android:fillColor="#2A1612" android:pathData="M32,47 Q30,20 54,20 Q78,20 76,47 Q72,31 54,31 Q40,31 32,47 z" />
+    <!-- blush -->
+    <path android:fillColor="#F0766A" android:fillAlpha="0.45" android:pathData="M36,57 a3.6,2.6 0 1,0 7.2,0 a3.6,2.6 0 1,0 -7.2,0 z" />
+    <path android:fillColor="#F0766A" android:fillAlpha="0.45" android:pathData="M64.8,57 a3.6,2.6 0 1,0 7.2,0 a3.6,2.6 0 1,0 -7.2,0 z" />
+    <!-- eyes -->
+    <path android:fillColor="#FFFFFF" android:pathData="M40.5,47 a5.5,6 0 1,0 11,0 a5.5,6 0 1,0 -11,0 z" />
+    <path android:fillColor="#FFFFFF" android:pathData="M56.5,47 a5.5,6 0 1,0 11,0 a5.5,6 0 1,0 -11,0 z" />
+    <path android:fillColor="#3B1A0E" android:pathData="M43,48 a3.2,3.6 0 1,0 6.4,0 a3.2,3.6 0 1,0 -6.4,0 z" />
+    <path android:fillColor="#3B1A0E" android:pathData="M59,48 a3.2,3.6 0 1,0 6.4,0 a3.2,3.6 0 1,0 -6.4,0 z" />
+    <path android:fillColor="#FFFFFF" android:pathData="M44.5,46 a1.2,1.2 0 1,0 2.4,0 a1.2,1.2 0 1,0 -2.4,0 z" />
+    <path android:fillColor="#FFFFFF" android:pathData="M60.5,46 a1.2,1.2 0 1,0 2.4,0 a1.2,1.2 0 1,0 -2.4,0 z" />
+    <!-- brows -->
+    <path android:strokeColor="#2A1612" android:strokeWidth="1.8" android:strokeLineCap="round" android:pathData="M40,39.5 Q46,36 52,38.5" />
+    <path android:strokeColor="#2A1612" android:strokeWidth="1.8" android:strokeLineCap="round" android:pathData="M56,38.5 Q62,36 68,39.5" />
+    <!-- bindi -->
+    <path android:fillColor="#C0182B" android:pathData="M52.2,34 a1.8,1.8 0 1,0 3.6,0 a1.8,1.8 0 1,0 -3.6,0 z" />
+    <!-- nose -->
+    <path android:strokeColor="#B8754F" android:strokeWidth="1.2" android:strokeLineCap="round" android:pathData="M52,55 Q54,57.5 56,55" />
+    <!-- open smile -->
+    <path android:fillColor="#7A1F2B" android:pathData="M44.5,60.5 Q54,72 63.5,60.5 z" />
+    <path android:fillColor="#FFFFFF" android:pathData="M46.2,61 Q54,64 61.8,61 L60.8,62.6 Q54,65 47.2,62.6 z" />
+    <!-- choker -->
+    <path android:strokeColor="#F2C14E" android:strokeWidth="2.2" android:strokeLineCap="round" android:pathData="M42,72 Q54,80 66,72" />
+</vector>

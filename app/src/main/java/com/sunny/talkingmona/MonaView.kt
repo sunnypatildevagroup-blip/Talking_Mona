@@ -7,6 +7,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.Rect
 import android.graphics.RectF
 import android.view.MotionEvent
 import android.view.View
@@ -14,18 +15,32 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.sin
 
-/** Shows Mona's photo and animates jaw (talking) and blinking. */
+/** Mona cut-out over a room background. Animates talking jaw, blinking, breathing, poke and tickle. */
 class MonaView(ctx: Context) : View(ctx) {
     private val bmp: Bitmap = BitmapFactory.decodeResource(resources, R.drawable.mona)
     private val bw = bmp.width.toFloat()
     private val bh = bmp.height.toFloat()
 
+    private val bgIds = intArrayOf(R.drawable.bg_room, R.drawable.bg_night, R.drawable.bg_garden, R.drawable.bg_disco)
+    private var bgIndex = 0
+    private var bgBmp: Bitmap = BitmapFactory.decodeResource(resources, bgIds[0])
+
     @Volatile var level = 0f
+    @Volatile var wide = 0f
+    var onPoke: (() -> Unit)? = null
+    var onTickle: (() -> Unit)? = null
+
     private var mouth = 0f
+    private var wideS = 0f
     private var blinkStart = 0L
     private var nextBlink = 0L
     private var pokeUntil = 0L
+    private var tickleUntil = 0L
+    private var lastTickleSound = 0L
     private var shakeStart = 0L
+    private var moved = 0f
+    private var lastX = 0f
+    private var lastY = 0f
 
     private val cols = 24
     private val rows = 100
@@ -37,7 +52,6 @@ class MonaView(ctx: Context) : View(ctx) {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
     }
-    private val bg = Paint().apply { color = Color.parseColor("#0B3D3F") }
 
     // Positions as fractions of the photo. Tune these if the face parts look misplaced.
     private val mouthX = 0.571f * bw
@@ -53,9 +67,15 @@ class MonaView(ctx: Context) : View(ctx) {
     private val skinL = avgColor(eyeLX, eyeLY + 0.022f * bh)
     private val skinR = avgColor(eyeRX, eyeRY + 0.022f * bh)
 
+    fun nextBackground() {
+        bgIndex = (bgIndex + 1) % bgIds.size
+        bgBmp = BitmapFactory.decodeResource(resources, bgIds[bgIndex])
+        invalidate()
+    }
+
     private fun avgColor(cx: Float, cy: Float): Int {
         var r = 0; var g = 0; var b = 0; var n = 0
-        for (dx in -2..2) for (dy in -2..2) {
+        for (dx in -3..3) for (dy in -3..3) {
             val x = (cx + dx).toInt().coerceIn(0, bmp.width - 1)
             val y = (cy + dy).toInt().coerceIn(0, bmp.height - 1)
             val c = bmp.getPixel(x, y)
@@ -89,22 +109,56 @@ class MonaView(ctx: Context) : View(ctx) {
     }
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
-        if (e.action == MotionEvent.ACTION_DOWN) {
-            val now = System.currentTimeMillis()
-            pokeUntil = now + 450
-            shakeStart = now
-            blinkStart = now
-            nextBlink = now + 2500
+        val now = System.currentTimeMillis()
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                moved = 0f
+                lastX = e.x
+                lastY = e.y
+            }
+            MotionEvent.ACTION_MOVE -> {
+                moved += abs(e.x - lastX) + abs(e.y - lastY)
+                lastX = e.x
+                lastY = e.y
+                if (moved > 220f) {
+                    tickleUntil = now + 700
+                    if (now - lastTickleSound > 1600) {
+                        lastTickleSound = now
+                        onTickle?.invoke()
+                    }
+                }
+            }
+            MotionEvent.ACTION_UP -> {
+                if (moved < 30f) {
+                    pokeUntil = now + 450
+                    shakeStart = now
+                    blinkStart = now
+                    nextBlink = now + 2500
+                    onPoke?.invoke()
+                }
+            }
         }
         return true
     }
 
     override fun onDraw(c: Canvas) {
         val now = System.currentTimeMillis()
-        c.drawPaint(bg)
 
-        val target = max(level, if (now < pokeUntil) 0.85f else 0f)
+        // background (center-crop)
+        val bgw = bgBmp.width.toFloat()
+        val bgh = bgBmp.height.toFloat()
+        val bs = max(width / bgw, height / bgh)
+        val sw = (width / bs).toInt()
+        val sh = (height / bs).toInt()
+        val sx = ((bgBmp.width - sw) / 2).coerceAtLeast(0)
+        val sy = ((bgBmp.height - sh) / 2).coerceAtLeast(0)
+        c.drawBitmap(bgBmp, Rect(sx, sy, sx + sw, sy + sh), Rect(0, 0, width, height), paint)
+
+        val tickling = now < tickleUntil
+        var target = max(level, if (now < pokeUntil) 0.85f else 0f)
+        if (tickling) target = 0.5f + 0.4f * sin(now / 55.0).toFloat()
         mouth += (target - mouth) * 0.45f
+        wideS += (wide - wideS) * 0.3f
         val d = mouth * bh * 0.035f
 
         for (j in 0..rows) {
@@ -118,30 +172,36 @@ class MonaView(ctx: Context) : View(ctx) {
             }
         }
 
-        val s = width / bw
-        val top = (height - bh * s) / 2f
+        val s = width / bw * 1.08f
+        val left = (width - bw * s) / 2f
+        val top = height - bh * s
 
         c.save()
-        c.translate(0f, top)
+        c.translate(left, top)
         c.scale(s, s)
 
-        // little head wobble while talking, shake when poked
+        // breathing + gentle sway
+        c.scale(1f, 1f + 0.008f * sin(now / 650.0).toFloat(), bw * 0.5f, bh)
+        c.rotate(sin(now / 1300.0).toFloat() * 0.5f, bw * 0.55f, bh)
         if (mouth > 0.05f) {
             c.rotate(sin(now / 90.0).toFloat() * mouth * 1.2f, mouthX, mouthY)
         }
         val shakeT = now - shakeStart
         if (shakeT in 0L..500L) {
             val decay = 1f - shakeT / 500f
-            c.translate(sin(shakeT / 25.0).toFloat() * 8f * decay, 0f)
+            c.translate(sin(shakeT / 25.0).toFloat() * 10f * decay, 0f)
+        }
+        if (tickling) {
+            c.translate(sin(now / 40.0).toFloat() * 8f, 0f)
         }
 
         c.drawBitmapMesh(bmp, cols, rows, verts, 0, null, 0, paint)
 
-        // open mouth
+        // open mouth (round for "oo", wide for "ee")
         if (mouth > 0.06f) {
-            val ry = d * 0.55f + 1f
+            val ry = (d * 0.55f + 1f) * (1.1f - 0.35f * wideS)
             val cy = mouthY + d * 0.45f
-            val rx = mouthHalfW * (1f - 0.15f * mouth)
+            val rx = mouthHalfW * (0.8f + 0.45f * wideS) * (1f - 0.1f * mouth)
             val oval = RectF(mouthX - rx, cy - ry, mouthX + rx, cy + ry)
             val path = Path().apply { addOval(oval, Path.Direction.CW) }
             c.save()
@@ -156,17 +216,18 @@ class MonaView(ctx: Context) : View(ctx) {
             )
             c.restore()
             stroke.color = Color.parseColor("#7A2E3A")
-            stroke.strokeWidth = 2f
+            stroke.strokeWidth = bw * 0.004f
             c.drawOval(oval, stroke)
         }
 
-        // blink
+        // blink (eyes stay shut while tickled)
         if (now >= nextBlink) {
             blinkStart = now
             nextBlink = now + 2500 + (Math.random() * 3000).toLong()
         }
         val bt = now - blinkStart
-        val amt = if (bt in 0L..180L) 1f - abs(bt - 90) / 90f else 0f
+        var amt = if (bt in 0L..180L) 1f - abs(bt - 90) / 90f else 0f
+        if (tickling) amt = 1f
         if (amt > 0.05f) {
             drawLid(c, eyeLX, eyeLY, skinL, amt)
             drawLid(c, eyeRX, eyeRY, skinR, amt)
@@ -182,7 +243,7 @@ class MonaView(ctx: Context) : View(ctx) {
         c.drawOval(RectF(ex - eyeW * 1.2f, ey - hh, ex + eyeW * 1.2f, ey + hh), fill)
         if (amt > 0.7f) {
             stroke.color = Color.parseColor("#2A1612")
-            stroke.strokeWidth = 2.2f
+            stroke.strokeWidth = bw * 0.0045f
             val p = Path()
             p.moveTo(ex - eyeW, ey)
             p.quadTo(ex, ey + eyeH * 0.9f, ex + eyeW, ey)

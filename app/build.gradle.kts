@@ -10,7 +10,7 @@ android {
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "com.sunny.talkingmona"
+        applicationId = "com.sunny.monatalk"
         minSdk = 26
         targetSdk = 34
         versionCode = buildNumber
@@ -22,6 +22,8 @@ android {
             storePassword = "monamona"
             keyAlias = "mona"
             keyPassword = "monamona"
+            enableV1Signing = true
+            enableV2Signing = true
         }
     }
     buildTypes {

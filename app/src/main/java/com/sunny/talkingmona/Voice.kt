@@ -41,7 +41,7 @@ class Voice(
         thread = null
     }
 
-    /** 1 = laugh, 2 = ouch/boing */
+    /** 1 = laugh, 2 = ouch/boing, 3 = grumble, 5 = kiss */
     fun playSound(kind: Int) {
         pendingSound = kind
     }
@@ -218,6 +218,12 @@ class Voice(
                 parts.add(burst(520.0 - 45 * b, 440.0 - 45 * b, 0.13, 1.0 - 0.12 * b))
                 parts.add(DoubleArray((0.07 * rate).toInt()))
             }
+        } else if (kind == 3) { // annoyed grumble
+            parts.add(burst(150.0, 105.0, 0.4, 1.0))
+        } else if (kind == 5) { // kiss: mwah
+            parts.add(burst(700.0, 1500.0, 0.09, 0.7))
+            parts.add(DoubleArray((0.05 * rate).toInt()))
+            parts.add(burst(1300.0, 600.0, 0.07, 0.6))
         } else { // ouch / boing
             parts.add(burst(760.0, 240.0, 0.24, 1.0))
         }

@@ -52,8 +52,7 @@ class MainActivity : Activity() {
             mona,
             FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         )
-        mona.onPoke = { voice?.playSound(2) }
-        mona.onTickle = { voice?.playSound(1) }
+        mona.onSound = { k -> voice?.playSound(k) }
 
         // ---- top-right: Update + Share ----
         val topRow = LinearLayout(this).apply {

@@ -20,24 +20,28 @@ import kotlin.math.max
 import kotlin.math.sin
 
 /**
- * Mona cut-out over a room background.
- * Natural-looking face: jaw + upper lip, smile corners, eyebrows, eye widening, eye gaze,
- * head tilt, blinking (sometimes double), breathing, blush, idle expressions, poke and tickle.
+ * Mona cut-out over a scene. Expressions: talking (jaw + upper lip), smile, eyebrows up/down,
+ * wide eyes, eye gaze, head tilt, blink / double blink, wink, kiss, yawn, sleeping (Zzz),
+ * annoyed (when poked many times), laugh + hearts (tickle), surprise (poke), blush, breathing.
  */
 class MonaView(ctx: Context) : View(ctx) {
     private val bmp: Bitmap = BitmapFactory.decodeResource(resources, R.drawable.mona)
     private val bw = bmp.width.toFloat()
     private val bh = bmp.height.toFloat()
+    private val u = bw / 900f   // pixel scale (positions below are fractions, so they scale automatically)
 
-    private val bgIds = intArrayOf(R.drawable.bg_room, R.drawable.bg_night, R.drawable.bg_garden, R.drawable.bg_disco)
+    private val bgIds = intArrayOf(
+        R.drawable.bg_room, R.drawable.bg_night, R.drawable.bg_garden, R.drawable.bg_disco,
+        R.drawable.bg_beach, R.drawable.bg_space, R.drawable.bg_snow, R.drawable.bg_candy
+    )
     private var bgIndex = 0
     private var bgBmp: Bitmap = BitmapFactory.decodeResource(resources, bgIds[0])
 
     @Volatile var level = 0f
     @Volatile var wide = 0f
     @Volatile var listening = false
-    var onPoke: (() -> Unit)? = null
-    var onTickle: (() -> Unit)? = null
+    /** sound kinds: 1 laugh, 2 ouch, 3 grumble, 5 kiss */
+    var onSound: ((Int) -> Unit)? = null
 
     // animated state
     private var mouth = 0f
@@ -57,16 +61,27 @@ class MonaView(ctx: Context) : View(ctx) {
     private var nextIdle = 0L
     private var idleUntil = 0L
     private var idleKind = 0
+    private var winkEye = 0
+    private var winkUntil = 0L
     private var pokeUntil = 0L
     private var tickleUntil = 0L
+    private var annoyedUntil = 0L
+    private var annoyedStart = 0L
+    private var pokeStreak = 0
+    private var lastPoke = 0L
     private var touchUntil = 0L
     private var touchX = 0f
+    private var lastTouch = 0L
     private var lastTickleSound = 0L
     private var shakeStart = 0L
     private var moved = 0f
     private var lastX = 0f
     private var lastY = 0f
     private var nextHeart = 0L
+    private var lastActive = System.currentTimeMillis()
+    private var yawnStart = 0L
+    private var yawned = false
+    private var sleeping = false
 
     private class Heart(var x: Float, var y: Float, val vx: Float, val vy: Float, val born: Long, val size: Float)
     private val hearts = ArrayList<Heart>()
@@ -114,14 +129,16 @@ class MonaView(ctx: Context) : View(ctx) {
     }
 
     fun nextBackground() {
+        val old = bgBmp
         bgIndex = (bgIndex + 1) % bgIds.size
         bgBmp = BitmapFactory.decodeResource(resources, bgIds[bgIndex])
+        old.recycle()
         invalidate()
     }
 
     private fun avgColor(cx: Float, cy: Float): Int {
         var r = 0; var g = 0; var b = 0; var n = 0
-        for (dx in -3..3) for (dy in -3..3) {
+        for (dx in -4..4) for (dy in -4..4) {
             val x = (cx + dx).toInt().coerceIn(0, bmp.width - 1)
             val y = (cy + dy).toInt().coerceIn(0, bmp.height - 1)
             val c = bmp.getPixel(x, y)
@@ -139,6 +156,7 @@ class MonaView(ctx: Context) : View(ctx) {
         val now = System.currentTimeMillis()
         touchX = e.x
         touchUntil = now + 2500
+        lastTouch = now
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 moved = 0f
@@ -153,15 +171,24 @@ class MonaView(ctx: Context) : View(ctx) {
                     tickleUntil = now + 700
                     if (now - lastTickleSound > 1600) {
                         lastTickleSound = now
-                        onTickle?.invoke()
+                        onSound?.invoke(1)
                     }
                 }
             }
             MotionEvent.ACTION_UP -> {
                 if (moved < 30f) {
-                    pokeUntil = now + 450
-                    shakeStart = now
-                    onPoke?.invoke()
+                    pokeStreak = if (now - lastPoke < 1200) pokeStreak + 1 else 1
+                    lastPoke = now
+                    if (pokeStreak >= 3) {
+                        pokeStreak = 0
+                        annoyedStart = now
+                        annoyedUntil = now + 2600
+                        onSound?.invoke(3)
+                    } else {
+                        pokeUntil = now + 450
+                        shakeStart = now
+                        onSound?.invoke(2)
+                    }
                 }
             }
         }
@@ -181,17 +208,34 @@ class MonaView(ctx: Context) : View(ctx) {
         val sy = ((bgBmp.height - sh) / 2).coerceAtLeast(0)
         c.drawBitmap(bgBmp, Rect(sx, sy, sx + sw, sy + sh), Rect(0, 0, width, height), paint)
 
-        // ---- behaviour: what is Mona feeling right now ----
-        val tickling = now < tickleUntil
-        val poking = now < pokeUntil
+        // ---- mood: what is Mona feeling right now ----
         val lvl = level
+        val active = lvl > 0.08f || listening || now - lastTouch < 300
+        if (active) {
+            lastActive = now
+            if (sleeping) { sleeping = false; pokeUntil = now + 500 } // startled awake
+            yawnStart = 0L
+            yawned = false
+        }
+        val idleSecs = (now - lastActive) / 1000f
+        if (!sleeping && !yawned && idleSecs > 35f) { yawnStart = now; yawned = true }
+        val yawning = yawnStart > 0L && now - yawnStart < 2200
+        if (yawnStart > 0L && now - yawnStart >= 2200) sleeping = true
+        val drowsy = idleSecs > 28f && !sleeping
 
-        if (now >= nextIdle) {
-            idleKind = (Math.random() * 3).toInt()
+        val tickling = now < tickleUntil
+        val annoyed = now < annoyedUntil
+        val poking = now < pokeUntil && !annoyed
+
+        if (now >= nextIdle && idleSecs < 25f) {
+            idleKind = (Math.random() * 5).toInt()
             idleUntil = now + 1400
             nextIdle = now + 5000 + (Math.random() * 6000).toLong()
+            if (idleKind == 3) { winkEye = if (Math.random() < 0.5) 0 else 1; winkUntil = now + 450 }
+            if (idleKind == 4) onSound?.invoke(5)
         }
-        val idling = now < idleUntil
+        val idling = now < idleUntil && idleSecs < 25f
+        val kissing = idling && idleKind == 4
 
         if (now >= nextGaze) {
             gazeTX = if (Math.random() < 0.4) 0f else (Math.random() * 2 - 1).toFloat()
@@ -202,9 +246,11 @@ class MonaView(ctx: Context) : View(ctx) {
             gazeTX = ((touchX - width / 2f) / (width / 2f)).coerceIn(-1f, 1f)
             gazeTY = 0.2f
         }
+        if (sleeping) { gazeTX = 0f; gazeTY = 0f }
 
+        // ---- targets ----
         var mouthT = max(lvl, if (poking) 0.8f else 0f)
-        if (tickling) mouthT = 0.5f + 0.4f * sin(now / 55.0).toFloat()
+        var wideT = wide
         var browT = 0f
         var eyewT = 0f
         var smileT = 0.2f
@@ -214,17 +260,33 @@ class MonaView(ctx: Context) : View(ctx) {
         if (idling) {
             if (idleKind == 0) smileT = 0.9f
             if (idleKind == 1) { browT = 0.6f; eyewT = 0.3f }
+            if (idleKind == 3) smileT = 0.9f
+            if (kissing) { mouthT = max(mouthT, 0.25f); wideT = 0f; smileT = 0.3f; browT = 0.3f }
         }
-        if (tickling) { smileT = 1f; browT = 0.3f }
+        if (yawning) {
+            val p = (now - yawnStart) / 2200f
+            mouthT = 0.95f * sin(Math.PI * p).toFloat()
+            wideT = 0f
+            browT = 0.3f
+            smileT = 0f
+        }
+        if (sleeping) { mouthT = 0.07f; smileT = 0.1f }
+        if (tickling) { mouthT = 0.5f + 0.4f * sin(now / 55.0).toFloat(); smileT = 1f; browT = 0.3f }
         if (poking) { browT = 1f; eyewT = 1f; smileT = 0f }
+        if (annoyed) { browT = -0.7f; eyewT = 0.2f; smileT = 0f; mouthT = 0f }
 
         var headT = 0.8f * sin(now / 1100.0).toFloat() + mouth * sin(now / 140.0).toFloat()
         if (listening) headT += 2.5f
         if (idling && idleKind == 2) headT += 2.5f
+        if (idling && idleKind == 3) headT += 2f
         if (tickling) headT += sin(now / 45.0).toFloat() * 3f
+        if (annoyed && now - annoyedStart < 700) headT += sin(now / 55.0).toFloat() * 2.5f
+        if (yawning) headT -= 1.5f
+        if (drowsy) headT += 1.2f
+        if (sleeping) headT += 3f
 
         mouth += (mouthT - mouth) * 0.45f
-        wideS += (wide - wideS) * 0.3f
+        wideS += (wideT - wideS) * 0.3f
         browS += (browT - browS) * 0.15f
         eyewS += (eyewT - eyewS) * 0.2f
         smileS += (smileT - smileS) * 0.12f
@@ -263,9 +325,9 @@ class MonaView(ctx: Context) : View(ctx) {
                         for (s in intArrayOf(-1, 1)) {
                             val cx = mouthX + s * mouthHalfW
                             val cy = mouthY - 0.002f * bh
-                            val u = (x0 - cx) / (0.04f * bw)
-                            val v = (y0 - cy) / (0.028f * bh)
-                            val w = exp(-1.5f * (u * u + v * v))
+                            val uu = (x0 - cx) / (0.04f * bw)
+                            val vv = (y0 - cy) / (0.028f * bh)
+                            val w = exp(-1.5f * (uu * uu + vv * vv))
                             dy -= smileS * 0.012f * bh * w
                             dx += s * smileS * 0.008f * bw * w
                         }
@@ -276,9 +338,9 @@ class MonaView(ctx: Context) : View(ctx) {
                         val ddx = x0 - ex
                         val ddy = y0 - ey
                         if (abs(browS) > 0.01f) {
-                            val u = ddx / (0.045f * bw)
-                            val v = (y0 - (ey - 0.026f * bh)) / (0.02f * bh)
-                            dy -= browS * 0.012f * bh * exp(-(u * u + v * v))
+                            val uu = ddx / (0.045f * bw)
+                            val vv = (y0 - (ey - 0.026f * bh)) / (0.02f * bh)
+                            dy -= browS * 0.012f * bh * exp(-(uu * uu + vv * vv))
                         }
                         if (eyewS > 0.01f) {
                             val r = 0.05f * bw
@@ -291,9 +353,9 @@ class MonaView(ctx: Context) : View(ctx) {
                             }
                         }
                         if (abs(gazeX) > 0.01f || abs(gazeY) > 0.01f) {
-                            val u = ddx / eyeW
-                            val v = ddy / (1.4f * eyeH)
-                            val w = exp(-(u * u + v * v))
+                            val uu = ddx / eyeW
+                            val vv = ddy / (1.4f * eyeH)
+                            val w = exp(-(uu * uu + vv * vv))
                             dx += gazeX * 0.007f * bw * w
                             dy += gazeY * 0.004f * bh * w
                         }
@@ -318,15 +380,16 @@ class MonaView(ctx: Context) : View(ctx) {
         c.translate(left, top)
         c.scale(s, s)
 
-        // breathing + gentle body sway + shake when poked / tickled
-        c.scale(1f, 1f + 0.008f * sin(now / 650.0).toFloat(), bw * 0.5f, bh)
+        // breathing (slower when sleeping) + gentle body sway + shakes
+        val breathSpeed = if (sleeping) 1100.0 else 650.0
+        c.scale(1f, 1f + 0.008f * sin(now / breathSpeed).toFloat(), bw * 0.5f, bh)
         c.rotate(sin(now / 1300.0).toFloat() * 0.4f, bw * 0.55f, bh)
         val shakeT = now - shakeStart
         if (shakeT in 0L..500L) {
             val decay = 1f - shakeT / 500f
-            c.translate(sin(shakeT / 25.0).toFloat() * 10f * decay, 0f)
+            c.translate(sin(shakeT / 25.0).toFloat() * 10f * u * decay, 0f)
         }
-        if (tickling) c.translate(sin(now / 40.0).toFloat() * 8f, 0f)
+        if (tickling) c.translate(sin(now / 40.0).toFloat() * 8f * u, 0f)
 
         c.drawBitmapMesh(bmp, cols, rows, verts, 0, null, 0, paint)
 
@@ -334,7 +397,6 @@ class MonaView(ctx: Context) : View(ctx) {
         c.save()
         c.rotate(headDeg, pivotX, pivotY)
 
-        // blush when smiling
         val blush = ((smileS - 0.3f) / 0.7f).coerceIn(0f, 1f)
         if (blush > 0.02f) {
             blushPaint.alpha = (255 * blush).toInt()
@@ -369,34 +431,35 @@ class MonaView(ctx: Context) : View(ctx) {
             c.drawOval(oval, stroke)
         }
 
-        // blink: normal, sometimes a quick double blink; eyes shut while tickled
+        // blink: normal or quick double blink
         if (now >= nextBlink) {
             blinkStart = now
-            nextBlink = now + if (Math.random() < 0.2) 280L else 2500L + (Math.random() * 3000).toLong()
+            val gap = if (drowsy) 1500L else 2500L
+            nextBlink = now + if (Math.random() < 0.2) 280L else gap + (Math.random() * 3000).toLong()
         }
         val bt = now - blinkStart
-        var amt = if (bt in 0L..150L) 1f - abs(bt - 75) / 75f else 0f
-        if (tickling) amt = 1f
-        if (amt > 0.05f) {
-            drawLid(c, 0, amt)
-            drawLid(c, 1, amt)
-        }
+        var base = if (bt in 0L..150L) 1f - abs(bt - 75) / 75f else 0f
+        if (drowsy) base = max(base, 0.35f)
+        if (yawning) base = max(base, 0.6f)
+        if (tickling || sleeping) base = 1f
+        var amtL = base
+        var amtR = base
+        if (now < winkUntil) { if (winkEye == 0) amtL = 1f else amtR = 1f }
+        if (amtL > 0.05f) drawLid(c, 0, amtL)
+        if (amtR > 0.05f) drawLid(c, 1, amtR)
         c.restore()
 
         c.restore()
 
-        // ---- floating hearts while tickled ----
-        if (tickling && now >= nextHeart) {
-            nextHeart = now + 140
+        // ---- floating hearts (tickle / kiss) ----
+        if ((tickling || kissing) && now >= nextHeart) {
+            nextHeart = now + (if (kissing) 220L else 140L)
+            val hx = if (kissing) left + mouthX * s else width * (0.3f + 0.4f * Math.random().toFloat())
+            val hy = if (kissing) top + mouthY * s else top + bh * s * 0.28f
+            val hvx = if (kissing) 1.5f + Math.random().toFloat() else (Math.random().toFloat() - 0.5f) * 2f
             hearts.add(
-                Heart(
-                    width * (0.3f + 0.4f * Math.random().toFloat()),
-                    top + bh * s * 0.28f,
-                    (Math.random().toFloat() - 0.5f) * 2f,
-                    -(3f + 3f * Math.random().toFloat()),
-                    now,
-                    width * (0.04f + 0.04f * Math.random().toFloat())
-                )
+                Heart(hx, hy, hvx, -(3f + 3f * Math.random().toFloat()), now,
+                    width * (0.04f + 0.04f * Math.random().toFloat()))
             )
         }
         hearts.removeAll { now - it.born > 1600 }
@@ -406,6 +469,17 @@ class MonaView(ctx: Context) : View(ctx) {
             textPaint.textSize = h.size
             textPaint.alpha = (255 * (1f - (now - h.born) / 1600f)).toInt().coerceIn(0, 255)
             c.drawText("\u2764\uFE0F", h.x, h.y, textPaint)
+        }
+
+        // ---- Zzz while sleeping ----
+        if (sleeping) {
+            textPaint.color = Color.WHITE
+            for (k in 0..2) {
+                val ph = ((now / 1400.0 + k * 0.33) % 1.0).toFloat()
+                textPaint.textSize = width * (0.05f + 0.025f * k)
+                textPaint.alpha = (255 * (1f - ph)).toInt().coerceIn(0, 255)
+                c.drawText("Z", left + bw * s * 0.74f + ph * width * 0.1f, top + bh * s * 0.17f - ph * width * 0.18f, textPaint)
+            }
         }
 
         postInvalidateOnAnimation()

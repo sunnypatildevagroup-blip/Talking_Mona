@@ -285,7 +285,8 @@ class MainActivity : Activity() {
         voice?.stop()
         voice = null
         mona.level = 0f
-        mona.wide = 0f
+        mona.spread = 0f
+        mona.pucker = 0f
         mona.listening = false
         super.onPause()
     }
@@ -302,7 +303,7 @@ class MainActivity : Activity() {
     private fun startVoice() {
         if (voice != null) return
         val v = Voice(
-            onLevel = { lvl, w -> mona.level = lvl; mona.wide = w },
+            onMouth = { o, sp, pk -> mona.level = o; mona.spread = sp; mona.pucker = pk },
             onStatus = { s ->
                 mona.listening = (s == "Listening...")
                 runOnUiThread { status.text = s }

@@ -38,14 +38,16 @@ class MonaView(ctx: Context) : View(ctx) {
     private var bgBmp: Bitmap = BitmapFactory.decodeResource(resources, bgIds[0])
 
     @Volatile var level = 0f
-    @Volatile var wide = 0f
+    @Volatile var spread = 0f   // lips stretched sideways (ee)
+    @Volatile var pucker = 0f   // lips rounded (oo)
     @Volatile var listening = false
     /** sound kinds: 1 laugh, 2 ouch, 3 grumble, 5 kiss */
     var onSound: ((Int) -> Unit)? = null
 
     // animated state
     private var mouth = 0f
-    private var wideS = 0f
+    private var spreadS = 0f
+    private var puckerS = 0f
     private var browS = 0f
     private var eyewS = 0f
     private var smileS = 0.2f
@@ -103,6 +105,7 @@ class MonaView(ctx: Context) : View(ctx) {
     private val tongueColor = Color.parseColor("#C4545E")
     private val rimColor = Color.parseColor("#7A2E3A")
     private val lashColor = Color.parseColor("#2A1612")
+    private val lipPink = Color.parseColor("#B04A5A")
 
     // Positions as fractions of the photo. Tune these if the face parts look misplaced.
     private val mouthX = 0.571f * bw
@@ -250,23 +253,25 @@ class MonaView(ctx: Context) : View(ctx) {
 
         // ---- targets ----
         var mouthT = max(lvl, if (poking) 0.8f else 0f)
-        var wideT = wide
+        var spreadT = spread
+        var puckerT = pucker
         var browT = 0f
         var eyewT = 0f
         var smileT = 0.2f
         if (listening) { browT = 0.5f; eyewT = 0.4f }
         if (lvl > 0.55f) { browT = max(browT, 0.35f); eyewT = max(eyewT, 0.25f) }
-        if (lvl > 0.05f) smileT += 0.4f * wideS
+        if (lvl > 0.05f) smileT += 0.4f * spreadS
         if (idling) {
             if (idleKind == 0) smileT = 0.9f
             if (idleKind == 1) { browT = 0.6f; eyewT = 0.3f }
             if (idleKind == 3) smileT = 0.9f
-            if (kissing) { mouthT = max(mouthT, 0.25f); wideT = 0f; smileT = 0.3f; browT = 0.3f }
+            if (kissing) { mouthT = max(mouthT, 0.25f); spreadT = 0f; puckerT = 1f; smileT = 0.3f; browT = 0.3f }
         }
         if (yawning) {
             val p = (now - yawnStart) / 2200f
             mouthT = 0.95f * sin(Math.PI * p).toFloat()
-            wideT = 0f
+            spreadT = 0f
+            puckerT = 0.35f
             browT = 0.3f
             smileT = 0f
         }
@@ -285,8 +290,10 @@ class MonaView(ctx: Context) : View(ctx) {
         if (drowsy) headT += 1.2f
         if (sleeping) headT += 3f
 
-        mouth += (mouthT - mouth) * 0.45f
-        wideS += (wideT - wideS) * 0.3f
+        // quick attack, slower release: lips snap open and ease shut like real speech
+        mouth += (mouthT - mouth) * (if (mouthT > mouth) 0.65f else 0.4f)
+        spreadS += (spreadT - spreadS) * 0.35f
+        puckerS += (puckerT - puckerS) * 0.35f
         browS += (browT - browS) * 0.15f
         eyewS += (eyewT - eyewS) * 0.2f
         smileS += (smileT - smileS) * 0.12f
@@ -295,6 +302,7 @@ class MonaView(ctx: Context) : View(ctx) {
         headDeg += (headT - headDeg) * 0.2f
 
         val d = mouth * bh * 0.022f
+        val rxScale = 1f - 0.3f * puckerS + 0.22f * spreadS
         val th = Math.toRadians(headDeg.toDouble())
         val cosT = cos(th).toFloat()
         val sinT = sin(th).toFloat()
@@ -313,6 +321,8 @@ class MonaView(ctx: Context) : View(ctx) {
             val wh = 1f - ss((y0 - 0.37f * bh) / (0.06f * bh))
             val faceRow = y0 > 0.17f * bh && y0 < 0.45f * bh
             val vy = y0 - pivotY
+            val rr = (y0 - (mouthY + 0.004f * bh)) / (0.022f * bh)
+            val wRow = exp(-rr * rr)
             for (i in 0..cols) {
                 val x0 = bw * i / cols
                 var dx = 0f
@@ -321,6 +331,7 @@ class MonaView(ctx: Context) : View(ctx) {
                     val gx = (x0 - mouthX) / (0.075f * bw)
                     val wx = exp(-gx * gx)
                     dy += d * wy * wx - 0.2f * d * wu * wx
+                    dx += (x0 - mouthX) * (rxScale - 1f) * wx * wRow
                     if (smileS > 0.01f) {
                         for (s in intArrayOf(-1, 1)) {
                             val cx = mouthX + s * mouthHalfW
@@ -408,27 +419,51 @@ class MonaView(ctx: Context) : View(ctx) {
             }
         }
 
-        // open mouth: round for "oo", wide for "ee"
-        if (mouth > 0.06f) {
-            val ry = (d * 0.6f + 1f) * (1.1f - 0.35f * wideS)
-            val cy = mouthY + d * 0.35f
-            val rx = mouthHalfW * (0.8f + 0.45f * wideS) * (1f - 0.1f * mouth)
-            val oval = RectF(mouthX - rx, cy - ry, mouthX + rx, cy + ry)
-            val path = Path().apply { addOval(oval, Path.Direction.CW) }
+        // mouth shape: A = tall, E/I = broad and thin (teeth), O/U = round and small
+        val open = max(mouth, 0.1f * puckerS)
+        if (open > 0.06f || puckerS > 0.35f) {
+            val rxB = mouthHalfW * rxScale
+            val round = puckerS
+            val hu = (0.32f * d + (0.6f + 2.2f * round) * u) * (1f - 0.25f * spreadS)
+            val hl = (0.85f * d + (0.6f + 2.2f * round) * u) * (1f - 0.3f * spreadS)
+            val cy = mouthY + d * 0.32f
+            val l = mouthX - rxB
+            val r = mouthX + rxB
+            val k = 2f * rxB * 0.28f * (1f - round)
+            val path = Path()
+            path.moveTo(l, cy)
+            path.cubicTo(l + k, cy - hu * 1.35f, r - k, cy - hu * 1.35f, r, cy)
+            path.cubicTo(r - k, cy + hl * 1.35f, l + k, cy + hl * 1.35f, l, cy)
+            path.close()
             c.save()
             c.clipPath(path)
             c.drawColor(cavityColor)
-            fill.color = teethColor
-            c.drawRect(oval.left, oval.top, oval.right, oval.top + ry * 0.5f, fill)
-            fill.color = tongueColor
-            c.drawOval(
-                RectF(mouthX - rx * 0.55f, cy + ry * 0.2f, mouthX + rx * 0.55f, cy + ry * 1.2f),
-                fill
-            )
+            val teethU = hu * (0.25f + 0.65f * spreadS) * (1f - round)
+            if (teethU > 0.5f) {
+                fill.color = teethColor
+                c.drawRect(l, cy - hu * 1.2f, r, cy - hu + teethU, fill)
+            }
+            val teethL = hl * 0.35f * ((spreadS - 0.45f) / 0.55f).coerceIn(0f, 1f)
+            if (teethL > 0.5f) {
+                fill.color = teethColor
+                c.drawRect(l, cy + hl - teethL, r, cy + hl * 1.2f, fill)
+            }
+            if (hl > 6f * u) {
+                fill.color = tongueColor
+                c.drawOval(
+                    RectF(mouthX - rxB * 0.55f, cy + hl * 0.15f, mouthX + rxB * 0.55f, cy + hl * 1.5f),
+                    fill
+                )
+            }
             c.restore()
+            if (round > 0.3f) {
+                stroke.color = lipPink
+                stroke.strokeWidth = bw * 0.011f * round
+                c.drawPath(path, stroke)
+            }
             stroke.color = rimColor
-            stroke.strokeWidth = bw * 0.004f
-            c.drawOval(oval, stroke)
+            stroke.strokeWidth = bw * 0.0045f
+            c.drawPath(path, stroke)
         }
 
         // blink: normal or quick double blink

@@ -8,6 +8,7 @@ import android.media.MediaRecorder
 import java.util.ArrayDeque
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
@@ -16,18 +17,30 @@ import kotlin.random.Random
 
 /**
  * Listens to the mic; when you stop talking, plays your own voice back with a funny effect.
+ * While it plays, the voice is analysed (energy, zero-crossings, LPC formants F1/F2) to drive
+ * vowel-like mouth shapes: open (jaw), spread (ee), pucker (oo).
  * effect: 0 Chipmunk, 1 Baby, 2 Monster, 3 Robot, 4 Echo
  */
 class Voice(
-    private val onLevel: (Float, Float) -> Unit,   // mouth level 0..1, mouth width 0..1
+    private val onMouth: (Float, Float, Float) -> Unit,   // open 0..1, spread 0..1, pucker 0..1
     private val onStatus: (String) -> Unit
 ) {
+    private val rate = 16000
     @Volatile private var running = false
     @Volatile var effect = 0
     @Volatile private var pendingSound = 0
     private var thread: Thread? = null
-    private val rate = 16000
     private val idleText = "Say something, Mona will repeat!"
+
+    // ---- analysis tables ----
+    private val hop = 160          // 10 ms
+    private val frameLen = 400     // 25 ms
+    private val order = 10
+    private val nFreq = 48
+    private val freqs = DoubleArray(nFreq) { 250.0 + it * (3600.0 - 250.0) / (nFreq - 1) }
+    private val cosT = Array(nFreq) { k -> DoubleArray(order + 1) { m -> cos(2.0 * PI * freqs[k] / rate * m) } }
+    private val sinT = Array(nFreq) { k -> DoubleArray(order + 1) { m -> sin(2.0 * PI * freqs[k] / rate * m) } }
+    private val win = DoubleArray(frameLen) { 0.54 - 0.46 * cos(2.0 * PI * it / (frameLen - 1)) }
 
     fun start() {
         if (running) return
@@ -93,7 +106,7 @@ class Voice(
                 val kind = pendingSound
                 pendingSound = 0
                 rec.stop()
-                output(synth(kind), rate, true)
+                output(synth(kind), rate, null)
                 pre.clear()
                 try { Thread.sleep(200) } catch (e: InterruptedException) { }
                 if (running) rec.startRecording()
@@ -163,6 +176,9 @@ class Voice(
             pcm[i] = v.coerceIn(-32768, 32767).toShort()
         }
 
+        // mouth shapes come from the clean original speech
+        val vis = analyze(pcm)
+
         var data = pcm
         val factor: Float
         when (effect) {
@@ -172,7 +188,130 @@ class Voice(
             3 -> { factor = 1.05f; data = robot(pcm) }         // robot
             else -> { factor = 1.35f; data = echo(pcm) }       // echo
         }
-        output(data, (rate * factor).toInt(), false)
+        output(data, (rate * factor).toInt(), vis)
+    }
+
+    /**
+     * Turns speech into mouth shapes, one triple (open, spread, pucker) per 10 ms.
+     *  - silence / dips between syllables -> lips closed
+     *  - high zero-crossing rate (s, sh, f) -> teeth showing, lips spread, jaw nearly shut
+     *  - vowels: F1 -> jaw opening, F2 high -> "ee" spread, F2 low -> "oo" pucker
+     */
+    private fun analyze(pcm: ShortArray): FloatArray {
+        val n = max(1, pcm.size / hop)
+        val rmsA = FloatArray(n)
+        val zcrA = FloatArray(n)
+        val f1 = FloatArray(n)
+        val f2 = FloatArray(n)
+        var maxRms = 1f
+        val x = DoubleArray(frameLen)
+        val r = DoubleArray(order + 1)
+        val a = DoubleArray(order + 1)
+        val tmp = DoubleArray(order + 1)
+        val env = DoubleArray(nFreq)
+
+        for (fi in 0 until n) {
+            val c0 = fi * hop
+            val end = min(pcm.size, c0 + hop)
+            var ss = 0.0
+            var zc = 0
+            for (i in c0 until end) {
+                val v = pcm[i].toDouble()
+                ss += v * v
+                if (i > c0 && (pcm[i] >= 0) != (pcm[i - 1] >= 0)) zc++
+            }
+            val cnt = max(1, end - c0)
+            rmsA[fi] = sqrt(ss / cnt).toFloat()
+            zcrA[fi] = zc.toFloat() / cnt
+            if (rmsA[fi] > maxRms) maxRms = rmsA[fi]
+
+            val start = c0 + hop / 2 - frameLen / 2
+            for (m in 0 until frameLen) {
+                val idx = start + m
+                val s = if (idx >= 1 && idx < pcm.size) pcm[idx] - 0.97 * pcm[idx - 1] else 0.0
+                x[m] = s * win[m]
+            }
+            for (lag in 0..order) {
+                var acc = 0.0
+                for (m in lag until frameLen) acc += x[m] * x[m - lag]
+                r[lag] = acc
+            }
+            f1[fi] = 650f
+            f2[fi] = 1450f
+            if (r[0] < 1.0) continue
+
+            java.util.Arrays.fill(a, 0.0)
+            a[0] = 1.0
+            var err = r[0] * 1.0001 + 1e-9
+            for (i in 1..order) {
+                var acc = r[i]
+                for (j in 1 until i) acc += a[j] * r[i - j]
+                val k = -acc / err
+                for (j in 1 until i) tmp[j] = a[j] + k * a[i - j]
+                for (j in 1 until i) a[j] = tmp[j]
+                a[i] = k
+                err *= (1.0 - k * k)
+                if (err < 1e-9) break
+            }
+            for (k in 0 until nFreq) {
+                var re = 0.0
+                var im = 0.0
+                for (m in 0..order) {
+                    re += a[m] * cosT[k][m]
+                    im -= a[m] * sinT[k][m]
+                }
+                env[k] = 1.0 / (re * re + im * im + 1e-12)
+            }
+            var p1 = 0.0
+            var p2 = 0.0
+            for (k in 1 until nFreq - 1) {
+                if (env[k] > env[k - 1] && env[k] >= env[k + 1]) {
+                    val fq = freqs[k]
+                    if (p1 == 0.0) {
+                        if (fq in 250.0..1100.0) p1 = fq
+                    } else if (p2 == 0.0 && fq > p1 + 300.0) {
+                        p2 = fq
+                    }
+                }
+            }
+            if (p1 != 0.0) f1[fi] = p1.toFloat()
+            f2[fi] = if (p2 != 0.0) p2.toFloat() else f1[fi] + 800f
+        }
+
+        val raw = FloatArray(n * 3)
+        for (fi in 0 until n) {
+            val e = rmsA[fi] / maxRms
+            var open = 0f
+            var spread = 0f
+            var pucker = 0f
+            if (e < 0.10f) {
+                // lips closed (silence, m / b / p)
+            } else if (zcrA[fi] > 0.28f) {
+                open = 0.12f
+                spread = 0.7f
+            } else {
+                val op = ((f1[fi] - 300f) / 500f).coerceIn(0f, 1f)
+                val sp = ((f2[fi] - 1250f) / 900f).coerceIn(0f, 1f)
+                val pk = ((1050f - f2[fi]) / 350f).coerceIn(0f, 1f) * (1f - op * 0.6f)
+                val energy = (e / 0.7f).coerceIn(0f, 1f)
+                open = (0.2f + 0.8f * op) * (0.35f + 0.65f * energy)
+                spread = sp * (1f - op * 0.3f)
+                pucker = pk
+            }
+            raw[fi * 3] = open
+            raw[fi * 3 + 1] = spread
+            raw[fi * 3 + 2] = pucker
+        }
+        // light smoothing over time
+        val out = FloatArray(n * 3)
+        for (fi in 0 until n) {
+            val p = max(0, fi - 1)
+            val q = min(n - 1, fi + 1)
+            for (c in 0..2) {
+                out[fi * 3 + c] = 0.25f * raw[p * 3 + c] + 0.5f * raw[fi * 3 + c] + 0.25f * raw[q * 3 + c]
+            }
+        }
+        return out
     }
 
     private fun robot(p: ShortArray): ShortArray {
@@ -238,7 +377,21 @@ class Voice(
         return out
     }
 
-    private fun output(pcm: ShortArray, outRate: Int, synthetic: Boolean) {
+    private fun pushMouth(head: Int, pcm: ShortArray, vis: FloatArray?) {
+        if (vis != null) {
+            val frames = vis.size / 3
+            val f = (head / hop).coerceIn(0, frames - 1)
+            onMouth(vis[f * 3], vis[f * 3 + 1], vis[f * 3 + 2])
+        } else {
+            val from = head.coerceIn(0, max(0, pcm.size - 1))
+            val n = min(320, pcm.size - from)
+            val lvl = min(1f, rms(pcm, from, n) / 7000f)
+            onMouth(lvl, 0.4f, 0f)
+        }
+    }
+
+    /** Plays [pcm] at [outRate]; the mouth follows what is actually being heard (playback head). */
+    private fun output(pcm: ShortArray, outRate: Int, vis: FloatArray?) {
         val minB = AudioTrack.getMinBufferSize(
             outRate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT
         )
@@ -256,27 +409,27 @@ class Voice(
                     .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                     .build()
             )
-            .setBufferSizeInBytes(max(minB, 4096))
+            .setBufferSizeInBytes(max(minB, 2048))
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
 
         track.play()
+        val step = 320
         var i = 0
-        val step = 640
         while (i < pcm.size && running) {
             val n = min(step, pcm.size - i)
-            val level = min(1f, rms(pcm, i, n) / 7000f)
-            var zc = 0
-            for (k in i + 1 until i + n) {
-                if ((pcm[k] >= 0) != (pcm[k - 1] >= 0)) zc++
-            }
-            val wide = if (synthetic) 0.4f else ((zc.toFloat() / n - 0.04f) / 0.12f).coerceIn(0f, 1f)
-            onLevel(level, wide)
             track.write(pcm, i, n)
             i += n
+            pushMouth(track.playbackHeadPosition, pcm, vis)
+        }
+        var guard = 0
+        while (running && track.playbackHeadPosition < pcm.size && guard < 150) {
+            pushMouth(track.playbackHeadPosition, pcm, vis)
+            try { Thread.sleep(8) } catch (e: InterruptedException) { }
+            guard++
         }
         try { track.stop() } catch (e: Exception) { }
         track.release()
-        onLevel(0f, 0f)
+        onMouth(0f, 0f, 0f)
     }
 }
